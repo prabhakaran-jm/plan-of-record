@@ -1,0 +1,21 @@
+modules:
+  jira:issuePanel:
+    - key: plan-of-record-hello-world-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: plan-of-record
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  function:
+    - key: resolver
+      handler: index.handler
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/9f42587b-ad27-4434-8ddb-3d97db3a01b5
