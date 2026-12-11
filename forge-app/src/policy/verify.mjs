@@ -1,56 +1,113 @@
-const DESTRUCTIVE = new Set(['delete']);
+const VALID_ACTIONS = [
+  'no-op',
+  'create',
+  'read',
+  'update',
+  'delete'
+];
+
+const VALID_SEQUENCES = [
+  ['no-op'],
+  ['create'],
+  ['read'],
+  ['update'],
+  ['delete'],
+  ['delete', 'create'],
+  ['create', 'delete']
+];
+
+const isNonEmpty = value =>
+  typeof value === 'string' && value.trim().length > 0;
+
+const validActions = actions =>
+  Array.isArray(actions) &&
+  actions.length > 0 &&
+  actions.every(action => VALID_ACTIONS.includes(action)) &&
+  VALID_SEQUENCES.some(sequence =>
+    sequence.length === actions.length &&
+    sequence.every((action, index) => action === actions[index])
+  );
+
+const unknown = message => ({
+  verdict: 'UNKNOWN',
+  violations: [message]
+});
 
 export function verifyPlan(contract, plan) {
-  const violations = [];
-
   if (
     !contract ||
     !Array.isArray(contract.allowedAddresses) ||
+    contract.allowedAddresses.length === 0 ||
+    !contract.allowedAddresses.every(isNonEmpty) ||
+    new Set(contract.allowedAddresses).size !==
+      contract.allowedAddresses.length ||
     typeof contract.allowDestroy !== 'boolean' ||
-    !plan ||
-    !Array.isArray(plan.resource_changes)
+    !isNonEmpty(contract.approvedPlanFingerprint)
   ) {
-    return {
-      verdict: 'UNKNOWN',
-      violations: ['Incomplete contract or plan']
-    };
+    return unknown('Invalid or unapproved change contract');
+  }
+
+  if (
+    !plan ||
+    !isNonEmpty(plan.planFingerprint) ||
+    !Array.isArray(plan.resource_changes) ||
+    plan.resource_changes.length === 0
+  ) {
+    return unknown('Incomplete plan or missing fingerprint');
+  }
+
+  const seen = new Set();
+
+  for (const resource of plan.resource_changes) {
+    if (
+      !resource ||
+      !isNonEmpty(resource.address) ||
+      !resource.change ||
+      !validActions(resource.change.actions)
+    ) {
+      return unknown('Unsupported or malformed resource change');
+    }
+
+    if (seen.has(resource.address)) {
+      return unknown('Duplicate resource address');
+    }
+
+    seen.add(resource.address);
+
+    if (
+      resource.previous_address !== undefined ||
+      resource.deposed !== undefined ||
+      resource.change.importing !== undefined
+    ) {
+      return unknown(
+        'Resource move, deposed instance or import requires review'
+      );
+    }
   }
 
   const allowed = new Set(contract.allowedAddresses);
+  const violations = [];
 
   for (const resource of plan.resource_changes) {
-    const address = resource.address;
-    const actions = resource.change?.actions;
+    const { address } = resource;
+    const { actions } = resource.change;
 
-    if (
-      typeof address !== 'string' ||
-      !Array.isArray(actions) ||
-      !actions.every(a =>
-        ['no-op', 'create', 'read', 'update', 'delete'].includes(a)
-      )
-    ) {
-      violations.push('Unsupported resource change');
-      continue;
-    }
-
-    if (actions.every(a => a === 'no-op')) continue;
+    if (actions[0] === 'no-op') continue;
 
     if (!allowed.has(address)) {
       violations.push(`Outside approved scope: ${address}`);
     }
 
-    if (!contract.allowDestroy &&
-        actions.some(a => DESTRUCTIVE.has(a))) {
+    if (!contract.allowDestroy && actions.includes('delete')) {
       violations.push(`Destructive action: ${address}`);
     }
   }
 
-  if (violations.length) {
+  if (violations.length > 0) {
     return { verdict: 'BLOCKED', violations };
   }
 
   if (
-    contract.approvedPlanFingerprint &&
     plan.planFingerprint !== contract.approvedPlanFingerprint
   ) {
     return {
