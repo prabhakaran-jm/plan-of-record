@@ -124,5 +124,25 @@ class ExtractPlanTests(unittest.TestCase):
             self.extract()
 
 
+    def test_empty_output_changes_allowed(self):
+        self.data["output_changes"] = {}
+        result = self.extract()
+        self.assertEqual(len(result["resource_changes"]), 1)
+
+    def test_output_noop_requires_review(self):
+        self.data["output_changes"] = {
+            "endpoint": {
+                "change": {"actions": ["no-op"]}
+            }
+        }
+        with self.assertRaises(ValueError):
+            self.extract()
+
+    def test_malformed_output_changes_rejected(self):
+        self.data["output_changes"] = []
+        with self.assertRaises(ValueError):
+            self.extract()
+
+
 if __name__ == "__main__":
     unittest.main()

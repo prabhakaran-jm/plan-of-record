@@ -37,12 +37,11 @@ def extract(plan_file: Path, json_file: Path):
     if document.get("resource_drift"):
         raise ValueError("Resource drift requires separate review")
 
-    if document.get("output_changes"):
-        for change in document["output_changes"].values():
-            if not isinstance(change, dict):
-                raise ValueError("Malformed output change")
-            if change.get("actions") != ["no-op"]:
-                raise ValueError("Output changes require separate review")
+    outputs = document.get("output_changes", {})
+    if not isinstance(outputs, dict):
+        raise ValueError("Malformed output_changes")
+    if outputs:
+        raise ValueError("Output changes require separate review")
 
     seen = set()
     reduced = []
