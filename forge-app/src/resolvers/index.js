@@ -1,7 +1,21 @@
 import Resolver from '@forge/resolver';
+import { kvs } from '@forge/kvs';
 import { verifyPlan } from '../policy/verify.mjs';
+import {
+  loadDraftContract as loadDraftHandler,
+  saveDraftContract as saveDraftHandler
+} from './draft.mjs';
+import {
+  assertCanViewIssue,
+  assertCanEditIssue
+} from '../policy/access.mjs';
 
 const resolver = new Resolver();
+
+// Real dependencies injected into the draft handlers. Kept here so the handlers
+// stay pure and unit-testable with mocks.
+const access = { assertCanViewIssue, assertCanEditIssue };
+const nowIso = () => new Date().toISOString();
 
 const contract = {
   allowedAddresses: ['google_storage_bucket.assets'],
@@ -65,5 +79,18 @@ resolver.define('verifyDemoScenario', ({ payload }) => {
     demo: true
   };
 });
+
+// Read a draft contract for the current issue. Issue identity comes from the
+// trusted resolver context only; the client cannot specify it.
+resolver.define('loadDraftContract', ({ context }) =>
+  loadDraftHandler({ context, access, kvs })
+);
+
+// Save a draft contract for the current issue. Edit permission is checked first
+// (strict === true, fail closed), then the contract is validated, then the
+// status guard allows the write only over an absent or clean-DRAFT record.
+resolver.define('saveDraftContract', ({ context, payload }) =>
+  saveDraftHandler({ context, payload, access, kvs, now: nowIso })
+);
 
 export const handler = resolver.getDefinitions();

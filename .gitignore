@@ -21,3 +21,6 @@ __pycache__/
 
 # Local generated evidence
 reduced-plan.json
+
+# Local Kiro development files
+.kiro/
