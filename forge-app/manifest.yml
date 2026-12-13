@@ -19,6 +19,74 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/9f42587b-ad27-4434-8ddb-3d97db3a01b5
+  storage:
+    entities:
+      # Every field the app persists is declared here. The Custom Entity Store
+      # returns HTTP 422 UNPROCESSABLE_ENTITY for a stored attribute that is not
+      # declared (confirmed on the development environment), so this list MUST
+      # match what the code writes. tests/schemaConsistency.test.mjs enforces it.
+      #
+      # DEPLOYED ATTRIBUTES CANNOT BE REMOVED OR RETYPED. `status`, `revision`
+      # (change-contract) and `approvalId` (approval) were deployed earlier and
+      # keep their exact types. Every other attribute below is an addition.
+      #
+      # Types: `string` values must be non-empty and contain a non-whitespace
+      # character; `integer` is 32-bit signed; `any` holds the address list (an
+      # array). `any` attributes cannot be used in filter conditions, and none is.
+      # No secondary indexes: both entities are read and written by key only, and
+      # the only filtered attributes are status, revision and approvalId.
+      #
+      # Draft change contract, one entity per Jira issue (keyed by issue id).
+      - name: change-contract
+        attributes:
+          status:
+            type: string
+          revision:
+            type: integer
+          schemaVersion:
+            type: integer
+          allowDestroy:
+            type: boolean
+          allowedAddresses:
+            type: any
+          authorAccountId:
+            type: string
+          lastEditedByAccountId:
+            type: string
+          updatedAt:
+            type: string
+          approvalRef:
+            type: string
+      # Immutable, write-once approval record (keyed by issueId:revision).
+      # approvalId backs the notExists write-once guard.
+      - name: approval
+        attributes:
+          approvalId:
+            type: string
+          schemaVersion:
+            type: integer
+          status:
+            type: string
+          evidenceLevel:
+            type: string
+          trusted:
+            type: boolean
+          issueId:
+            type: string
+          contractRevision:
+            type: integer
+          allowedAddresses:
+            type: any
+          allowDestroy:
+            type: boolean
+          planFingerprint:
+            type: string
+          approverAccountId:
+            type: string
+          authorAccountId:
+            type: string
+          approvedAt:
+            type: string
 
 permissions:
   scopes:
