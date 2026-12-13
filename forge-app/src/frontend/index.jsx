@@ -4,10 +4,12 @@ import ForgeReconciler, {
   Heading,
   Lozenge,
   SectionMessage,
+  Textfield,
   Text,
   useProductContext
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { approveDisabled, isApproved } from './approvalUi.js';
 
 // Seed values for the POR-1 initial draft contract. The user saves these as the
 // starting draft; status is always set by the server, never sent from here.
@@ -31,8 +33,16 @@ const App = () => {
   // Draft contract state (separate from the demo verifier state above).
   const [draft, setDraft] = useState(null);
   const [draftExists, setDraftExists] = useState(null);
+  const [draftMeta, setDraftMeta] = useState(null); // { storedStatus, effectiveStatus, legacy, approvable }
   const [draftBusy, setDraftBusy] = useState(false);
   const [draftError, setDraftError] = useState(null);
+
+  // Approval state. The fingerprint is a CLAIM the user types; it is sent to the
+  // backend for strict validation and is never treated as trusted CI evidence.
+  const [fingerprint, setFingerprint] = useState('');
+  const [approval, setApproval] = useState(null);
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [approveError, setApproveError] = useState(null);
 
   // Load the persisted draft for this issue. Issue identity is resolved on the
   // backend from trusted context; we send nothing identifying here.
@@ -47,10 +57,41 @@ const App = () => {
       }
       setDraftExists(Boolean(res.exists));
       setDraft(res.exists ? res.contract : null);
+      setDraftMeta(res.exists ? {
+        storedStatus: res.storedStatus,
+        effectiveStatus: res.effectiveStatus,
+        legacy: res.legacy,
+        approvable: res.approvable
+      } : null);
+      setApproval(null);
     } catch (err) {
       setDraftError(err.message || 'Could not load draft');
     } finally {
       setDraftBusy(false);
+    }
+  };
+
+  // Approve the loaded draft. Sends ONLY the fingerprint claim and the loaded
+  // draft's revision as expectedRevision. The verdict/identity/authority are all
+  // decided server-side; a draft is never approvable by the current user alone.
+  const approve = async () => {
+    setApproveBusy(true);
+    setApproveError(null);
+    setApproval(null);
+    try {
+      const res = await invoke('approveContract', {
+        fingerprint,
+        expectedRevision: draft?.revision
+      });
+      if (!res?.ok) {
+        setApproveError(res?.error || 'Could not approve');
+        return;
+      }
+      setApproval(res.approval);
+    } catch (err) {
+      setApproveError(err.message || 'Could not approve');
+    } finally {
+      setApproveBusy(false);
     }
   };
 
@@ -67,6 +108,13 @@ const App = () => {
       }
       setDraftExists(true);
       setDraft(res.contract);
+      setDraftMeta({
+        storedStatus: res.contract?.status,
+        effectiveStatus: 'DRAFT',
+        legacy: false,
+        approvable: Boolean(res.contract?.authorAccountId)
+      });
+      setApproval(null);
     } catch (err) {
       setDraftError(err.message || 'Could not save draft');
     } finally {
@@ -148,7 +196,12 @@ const App = () => {
       {draft && (
         <>
           <Text>
-            Status: <Lozenge>{draft.status}</Lozenge>
+            Stored status:{' '}
+            <Lozenge>{draftMeta?.storedStatus || draft.status}</Lozenge>
+          </Text>
+          <Text>
+            Effective approval status:{' '}
+            <Lozenge>{draftMeta?.effectiveStatus || 'DRAFT'}</Lozenge>
           </Text>
           <Text>
             Destructive operations:{' '}
@@ -159,6 +212,56 @@ const App = () => {
           {draft.allowedAddresses.map((address) => (
             <Text key={address}>{address}</Text>
           ))}
+
+          {draftMeta?.legacy && (
+            <SectionMessage appearance="warning">
+              <Text>
+                This is a legacy draft without an established author. Re-save it
+                to establish authorship before it can be approved.
+              </Text>
+            </SectionMessage>
+          )}
+
+          <Heading as="h4">Approve change</Heading>
+          <SectionMessage appearance="warning">
+            <Text>
+              A provided fingerprint is a CLAIM about a plan, not verified CI
+              evidence. Any resulting approval binding is PROVISIONAL and not a
+              trusted verdict. The approver must differ from the draft author.
+            </Text>
+          </SectionMessage>
+          <Textfield
+            placeholder="Terraform plan SHA-256 (64 hex chars)"
+            value={fingerprint}
+            onChange={(e) => setFingerprint(e.target.value)}
+          />
+          {/* Disabled once approved. A UI convenience only: the backend still
+              rejects any repeat approval on its own. */}
+          <Button
+            onClick={approve}
+            isDisabled={approveDisabled({ draft, meta: draftMeta, approval, busy: approveBusy })}
+          >
+            Approve (provisional)
+          </Button>
+          {isApproved(draftMeta, approval) && (
+            <Text>This contract is already approved. No further approval is possible.</Text>
+          )}
+
+          {approveBusy && <Text>Submitting approval...</Text>}
+          {approveError && <Text>Approval error: {approveError}</Text>}
+
+          {approval && (
+            <>
+              <Text>
+                Approval:{' '}
+                <Lozenge>{approval.status}</Lozenge>{' '}
+                <Lozenge>{approval.evidenceLevel}</Lozenge>
+              </Text>
+              <Text>Bound revision: {approval.contractRevision}</Text>
+              <Text>Fingerprint: {approval.planFingerprint}</Text>
+              <Text>Trusted: {String(approval.trusted)}</Text>
+            </>
+          )}
         </>
       )}
 

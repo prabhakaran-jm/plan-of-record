@@ -1,10 +1,12 @@
 import Resolver from '@forge/resolver';
-import { kvs } from '@forge/kvs';
+import { kvs, Filter, FilterConditions } from '@forge/kvs';
 import { verifyPlan } from '../policy/verify.mjs';
 import {
   loadDraftContract as loadDraftHandler,
   saveDraftContract as saveDraftHandler
 } from './draft.mjs';
+import { approveContract as approveHandler } from './approve.mjs';
+import { makeContractStore } from '../storage/contractStore.mjs';
 import {
   assertCanViewIssue,
   assertCanEditIssue
@@ -12,10 +14,14 @@ import {
 
 const resolver = new Resolver();
 
-// Real dependencies injected into the draft handlers. Kept here so the handlers
-// stay pure and unit-testable with mocks.
+// Real dependencies injected into the handlers. Kept here so the handlers stay
+// framework-free and unit-testable with mocks.
 const access = { assertCanViewIssue, assertCanEditIssue };
 const nowIso = () => new Date().toISOString();
+
+// Single concurrency-controlled storage boundary (M3.3). Draft + approval
+// mutations share this one conditional-transaction protocol.
+const contractStore = makeContractStore({ kvs, Filter, FilterConditions });
 
 const contract = {
   allowedAddresses: ['google_storage_bucket.assets'],
@@ -81,16 +87,23 @@ resolver.define('verifyDemoScenario', ({ payload }) => {
 });
 
 // Read a draft contract for the current issue. Issue identity comes from the
-// trusted resolver context only; the client cannot specify it.
+// trusted resolver context only; the client cannot specify it. Side-effect-free.
 resolver.define('loadDraftContract', ({ context }) =>
-  loadDraftHandler({ context, access, kvs })
+  loadDraftHandler({ context, access, kvs, contractStore })
 );
 
 // Save a draft contract for the current issue. Edit permission is checked first
 // (strict === true, fail closed), then the contract is validated, then the
-// status guard allows the write only over an absent or clean-DRAFT record.
+// entity-backed CAS protocol stamps/preserves authorship and guards concurrency.
 resolver.define('saveDraftContract', ({ context, payload }) =>
-  saveDraftHandler({ context, payload, access, kvs, now: nowIso })
+  saveDraftHandler({ context, payload, access, kvs, now: nowIso, contractStore })
+);
+
+// Approve a draft for the current issue, binding a PROVISIONAL plan fingerprint
+// claim to the exact revision/scope via an atomic conditional transaction.
+// Approver identity is trusted; self-approval is prohibited; nothing is trusted.
+resolver.define('approveContract', ({ context, payload }) =>
+  approveHandler({ context, payload, access, contractStore, now: nowIso })
 );
 
 export const handler = resolver.getDefinitions();

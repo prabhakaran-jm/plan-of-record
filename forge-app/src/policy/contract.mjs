@@ -27,7 +27,11 @@ export const SERVER_CONTROLLED_FIELDS = Object.freeze([
   'updatedAt',
   'issueKey',
   'issueId',
-  'approvedPlanFingerprint'
+  'approvedPlanFingerprint',
+  // M3.3: authorship is stamped from trusted context, never from the client.
+  // Both identities are server-controlled so the frontend can never set them.
+  'authorAccountId',
+  'lastEditedByAccountId'
 ]);
 
 // A canonical Jira issue id is a positive decimal integer with no leading zero,
@@ -150,4 +154,29 @@ export function canonicalKey(issueId) {
     throw new InvalidIssueIdentity();
   }
   return `por:contract:v1:${issueId}`;
+}
+
+// M3.3: a positive integer revision (>= 1), no coercion.
+function isPositiveInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+/**
+ * Derive the stable key for an immutable approval record bound to a specific
+ * (issueId, revision). The issueId is validated with the same strict rule as
+ * canonicalKey; the revision must be a positive integer.
+ *
+ * @param {string} issueId canonical positive-integer issue id (string)
+ * @param {number} revision positive integer contract revision
+ * @returns {string} e.g. "por:approval:v1:10001:3"
+ * @throws {InvalidIssueIdentity} on a bad issue id or revision
+ */
+export function approvalKey(issueId, revision) {
+  if (typeof issueId !== 'string' || !ISSUE_ID_PATTERN.test(issueId)) {
+    throw new InvalidIssueIdentity();
+  }
+  if (!isPositiveInteger(revision)) {
+    throw new InvalidIssueIdentity('Invalid contract revision');
+  }
+  return `por:approval:v1:${issueId}:${revision}`;
 }
