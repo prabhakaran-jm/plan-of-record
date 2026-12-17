@@ -57,8 +57,16 @@ jobs:
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
       CHECKPOINT_DISABLE: "1"
-      POR_WORK: ${{ runner.temp }}/por-evidence
     steps:
+      # The runner context does not exist when job-level env is evaluated, so the work
+      # directory is set here, on the runner, and exported to every later step.
+      - name: Initialise plan work directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "${RUNNER_TEMP:-}" ]] || { echo "INIT_FAIL: RUNNER_TEMP is not set" >&2; exit 1; }
+          echo "POR_WORK=$RUNNER_TEMP/por-evidence" >> "$GITHUB_ENV"
+
       - name: Check out the pushed commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,4 +256,5 @@ jobs:
       - name: Remove temporary plan files
         if: ${{ always() }}
         shell: bash
-        run: rm -rf "$POR_WORK"
+        run: |
+          rm -rf "${POR_WORK:-$RUNNER_TEMP/por-evidence}"
