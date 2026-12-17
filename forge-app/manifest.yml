@@ -7,9 +7,58 @@ modules:
       render: native
       title: plan-of-record
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  # Static web trigger for authenticated plan evidence (M4). A static trigger can
+  # only answer with one of the fixed outputs below, so it cannot egress data. The
+  # function returns { outputKey } and the platform maps it to the status and body.
+  # An outputKey that is not declared here gets HTTP 424, so the handler only ever
+  # returns these nine keys (tests/evidenceManifest.test.mjs enforces the match).
+  webtrigger:
+    - key: plan-evidence-trigger
+      function: evidence-trigger
+      response:
+        type: static
+        outputs:
+          - key: pass
+            statusCode: 200
+            contentType: application/json
+            body: '{"verdict":"PASS"}'
+          - key: blocked
+            statusCode: 403
+            contentType: application/json
+            body: '{"verdict":"BLOCKED"}'
+          - key: reapproval-required
+            statusCode: 409
+            contentType: application/json
+            body: '{"verdict":"REAPPROVAL_REQUIRED"}'
+          - key: unknown
+            statusCode: 422
+            contentType: application/json
+            body: '{"verdict":"UNKNOWN"}'
+          - key: unauthenticated
+            statusCode: 401
+            contentType: application/json
+            body: '{"error":"UNAUTHENTICATED"}'
+          - key: wrong-producer
+            statusCode: 403
+            contentType: application/json
+            body: '{"error":"WRONG_PRODUCER"}'
+          - key: malformed
+            statusCode: 400
+            contentType: application/json
+            body: '{"error":"MALFORMED"}'
+          - key: replay-conflict
+            statusCode: 409
+            contentType: application/json
+            body: '{"error":"REPLAY_CONFLICT"}'
+          - key: unavailable
+            statusCode: 503
+            contentType: application/json
+            body: '{"error":"UNAVAILABLE"}'
   function:
     - key: resolver
       handler: index.handler
+    - key: evidence-trigger
+      handler: index.evidenceHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -86,6 +135,73 @@ app:
           authorAccountId:
             type: string
           approvedAt:
+            type: string
+      # Authenticated plan evidence (M4). Two row kinds share this entity, keyed
+      # by key only: RUN rows (write-once, keyed evidence:v1:<issue>:<rev>:<run>:<attempt>)
+      # and one LATEST pointer per issue revision. evidenceId backs the notExists
+      # guard and is the only filtered attribute. `any` holds two arrays
+      # (violations, resourceChanges) and is never filtered. No secondary index.
+      # 29 attributes, all NEW: they can never be removed or retyped once deployed.
+      # tests/schemaConsistency.test.mjs pins this list against evidenceStore.mjs.
+      - name: plan-evidence
+        attributes:
+          evidenceId:
+            type: string
+          schemaVersion:
+            type: integer
+          kind:
+            type: string
+          issueId:
+            type: string
+          contractRevision:
+            type: integer
+          planFingerprint:
+            type: string
+          approvalFingerprint:
+            type: string
+          verdict:
+            type: string
+          verdictCode:
+            type: string
+          violations:
+            type: any
+          evidenceAuthenticity:
+            type: string
+          approvalEvidenceLevel:
+            type: string
+          approvalTrusted:
+            type: boolean
+          repositoryId:
+            type: string
+          workflowRef:
+            type: string
+          commitSha:
+            type: string
+          runId:
+            type: string
+          runAttempt:
+            type: string
+          tokenJti:
+            type: string
+          envelopeDigest:
+            type: string
+          resourceChanges:
+            type: any
+          resourceCount:
+            type: integer
+          receivedAt:
+            type: string
+          latestEvidenceId:
+            type: string
+          workflowSha:
+            type: string
+          jobWorkflowRef:
+            type: string
+          eventName:
+            type: string
+          refName:
+            type: string
+          repositoryOwnerId:
             type: string
 
 permissions:

@@ -1,0 +1,251 @@
+# Plan of Record: trusted plan evidence producer.
+#
+# This is the workflow the Forge app pins (POR_TRUSTED_PRODUCERS): repository id
+# 1489095680, this exact path on refs/heads/main, event `push` only, GitHub-hosted
+# runner. Any change to this file changes what the app is asked to trust, so it must
+# be reviewed like production code.
+#
+# What the evidence means: this workflow reports the SHA-256 of a binary Terraform plan
+# file and a reduced list of resource changes, signed through GitHub OIDC for exactly
+# that body. Forge checks who sent it. Forge does NOT independently verify the binary
+# Terraform plan.
+#
+# Modes
+#   Planning only (default, POR_SUBMIT_EVIDENCE absent or not "true"):
+#     plan once, print the fingerprint and record count. No OIDC token, no submission.
+#   Approval and submission (POR_SUBMIT_EVIDENCE == "true"):
+#     plan once, print the fingerprint, wait a fixed 10 minutes so two Jira users can
+#     approve that fingerprint, then re-hash the SAME saved plan file, build the
+#     envelope from it, mint a fresh OIDC token for that envelope, submit it, and fail
+#     on anything except HTTP 200 PASS.
+#
+# Each Terraform plan file embeds its creation time, so its fingerprint exists only in
+# this run. The plan is never re-created, uploaded or cached: it stays in $RUNNER_TEMP
+# on this runner and is deleted at the end.
+name: plan-evidence
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/plan-evidence.yml
+      - examples/terraform/**
+      - scripts/extract-plan.py
+      - scripts/build-evidence-envelope.py
+
+permissions: {}
+
+concurrency:
+  group: plan-evidence
+  cancel-in-progress: false
+
+jobs:
+  plan-evidence:
+    name: plan, then optionally submit evidence
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository_id == '1489095680'
+    runs-on: ubuntu-24.04
+    # 10-minute approval window plus planning and submission, with margin.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      CHECKPOINT_DISABLE: "1"
+      POR_WORK: ${{ runner.temp }}/por-evidence
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      # ---- Plan once (both modes) -------------------------------------------------
+      - name: Plan once, reduce and fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$POR_WORK"
+          cd examples/terraform/basic
+          terraform init -input=false -no-color > /dev/null
+          # The plan text is never shown. Only the reduced summary is used.
+          terraform plan -input=false -lock=false -no-color -out="$POR_WORK/plan.tfplan" > /dev/null
+          terraform show -json "$POR_WORK/plan.tfplan" > "$POR_WORK/plan.tfplan.json"
+          cd "$GITHUB_WORKSPACE"
+          python3 scripts/extract-plan.py \
+            --plan "$POR_WORK/plan.tfplan" \
+            --json "$POR_WORK/plan.tfplan.json" \
+            --output "$POR_WORK/reduced-plan.json"
+          # The full JSON plan is no longer needed. Only the binary plan and the reduced
+          # summary are kept until the end of the job.
+          rm -f "$POR_WORK/plan.tfplan.json"
+          fingerprint=$(sha256sum "$POR_WORK/plan.tfplan" | cut -d' ' -f1)
+          reported=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["planFingerprint"])' "$POR_WORK/reduced-plan.json")
+          [[ "$fingerprint" == "$reported" ]] || { echo "PLAN_FAIL: fingerprint mismatch" >&2; exit 1; }
+          count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["resource_changes"]))' "$POR_WORK/reduced-plan.json")
+          printf '%s' "$fingerprint" > "$POR_WORK/fingerprint.txt"
+          echo "PLAN_FINGERPRINT=$fingerprint"
+          echo "PLAN_RESOURCE_RECORDS=$count"
+          {
+            echo "### Plan fingerprint"
+            echo
+            echo "\`$fingerprint\`"
+            echo
+            echo "SHA-256 of the binary plan file planned in this run ($count resource records)."
+            echo "It exists only in this run: a new run produces a new plan and a new value."
+            echo
+            echo "Evidence produced by the pinned workflow, not independently verified from the binary plan."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- Approval window, then submission (opt-in) -------------------------------
+      - name: Approval window, then build and submit evidence
+        if: ${{ vars.POR_SUBMIT_EVIDENCE == 'true' }}
+        shell: bash
+        env:
+          ISSUE_ID: ${{ vars.POR_ISSUE_ID }}
+          CONTRACT_REVISION: ${{ vars.POR_CONTRACT_REVISION }}
+          COMMIT_SHA: ${{ github.sha }}
+          # A secret, not a variable: GitHub writes variable values into step logs but
+          # masks secrets. The endpoint URL must never appear in a log.
+          POR_EVIDENCE_URL: ${{ secrets.POR_EVIDENCE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          fail() { echo "EVIDENCE_FAIL: $1" >&2; exit 1; }
+
+          # Fixed 10-minute approval window. POR_TEST_WAIT_SECONDS exists only for the
+          # local test harness and is refused on GitHub Actions.
+          wait_seconds=600
+          if [[ -n "${POR_TEST_WAIT_SECONDS:-}" ]]; then
+            [[ "${GITHUB_ACTIONS:-}" != "true" ]] || fail "test wait override is not allowed on GitHub Actions"
+            [[ "$POR_TEST_WAIT_SECONDS" =~ ^[0-9]{1,3}$ ]] || fail "bad test wait"
+            wait_seconds=$POR_TEST_WAIT_SECONDS
+          fi
+
+          # Check every input BEFORE the wait, so a misconfiguration fails fast.
+          [[ -n "${POR_EVIDENCE_URL:-}" ]] || fail "endpoint secret is not set"
+          echo "::add-mask::$POR_EVIDENCE_URL"
+          [[ "$POR_EVIDENCE_URL" == https://* ]] || fail "endpoint must use https"
+          [[ "${ISSUE_ID:-}" =~ ^[1-9][0-9]{0,19}$ ]] || fail "POR_ISSUE_ID is not a numeric Jira issue id"
+          [[ "${CONTRACT_REVISION:-}" =~ ^[1-9][0-9]{0,9}$ ]] || fail "POR_CONTRACT_REVISION is not a valid revision"
+          if (( CONTRACT_REVISION > 2147483647 )); then fail "POR_CONTRACT_REVISION is out of range"; fi
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected commit id"
+          [[ -s "$POR_WORK/plan.tfplan" && -s "$POR_WORK/reduced-plan.json" && -s "$POR_WORK/fingerprint.txt" ]] \
+            || fail "no saved plan from the planning step"
+          fingerprint=$(cat "$POR_WORK/fingerprint.txt")
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || fail "saved fingerprint is malformed"
+
+          echo "APPROVAL_WINDOW_OPEN seconds=$wait_seconds issue_id=$ISSUE_ID revision=$CONTRACT_REVISION"
+          echo "APPROVE_FINGERPRINT=$fingerprint"
+          {
+            echo "### Approval window open"
+            echo
+            echo "Approve fingerprint \`$fingerprint\` on Jira issue id $ISSUE_ID, contract revision $CONTRACT_REVISION,"
+            echo "within $((wait_seconds / 60)) minutes. The approver must not be the contract author."
+          } >> "$GITHUB_STEP_SUMMARY"
+          sleep "$wait_seconds"
+          echo "APPROVAL_WINDOW_CLOSED"
+
+          # The SAME saved plan file: re-hash it and require the value from planning.
+          after=$(sha256sum "$POR_WORK/plan.tfplan" | cut -d' ' -f1)
+          [[ "$after" == "$fingerprint" ]] || fail "plan file changed during the approval window"
+          reported=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["planFingerprint"])' "$POR_WORK/reduced-plan.json")
+          [[ "$reported" == "$fingerprint" ]] || fail "reduced plan does not match the saved plan"
+          echo "PLAN_UNCHANGED=true"
+
+          # Canonical envelope and audience, from the saved reduced plan. No re-plan.
+          python3 scripts/build-evidence-envelope.py \
+            --reduced "$POR_WORK/reduced-plan.json" \
+            --issue-id "$ISSUE_ID" \
+            --contract-revision "$CONTRACT_REVISION" \
+            --commit-sha "$COMMIT_SHA" \
+            --output "$POR_WORK/envelope.json" \
+            --audience-output "$POR_WORK/audience.txt"
+          audience=$(cat "$POR_WORK/audience.txt")
+          [[ "$audience" =~ ^por:v1:sha256:[0-9a-f]{64}$ ]] || fail "unexpected audience"
+
+          # Fresh OIDC token, only now, for exactly this envelope (tokens live 300 s).
+          [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] \
+            || fail "OIDC is not available (id-token: write)"
+          printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" > "$POR_WORK/oidc.hdr"
+          oidc_status=$(curl --proto '=https' --tlsv1.2 -sS --max-time 30 \
+            -o "$POR_WORK/oidc.json" -w '%{http_code}' \
+            -H @"$POR_WORK/oidc.hdr" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience}" 2>/dev/null) \
+            || fail "token request failed"
+          rm -f "$POR_WORK/oidc.hdr"
+          [[ "$oidc_status" == "200" ]] || fail "token request returned status $oidc_status"
+          token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["value"])' "$POR_WORK/oidc.json" 2>/dev/null) \
+            || fail "token response was not usable"
+          rm -f "$POR_WORK/oidc.json"
+          echo "::add-mask::$token"
+
+          # Diagnostics: fixed labels derived from the token, never the token.
+          POR_TOKEN="$token" python3 - <<'PY' || true
+          import base64, json, os
+          try:
+              part = os.environ["POR_TOKEN"].split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+              rp = claims.get("ref_protected")
+              rp_label = rp if isinstance(rp, str) and rp in ("true", "false") else "type:" + type(rp).__name__
+              print("CLAIM_CHECK"
+                    + " ref_protected=" + rp_label
+                    + " event_is_push=" + str(claims.get("event_name") == "push")
+                    + " ref_is_main=" + str(claims.get("ref") == "refs/heads/main")
+                    + " job_workflow_ref_equals_workflow_ref=" + str(claims.get("job_workflow_ref") == claims.get("workflow_ref"))
+                    + " workflow_sha_equals_sha=" + str(claims.get("workflow_sha") == claims.get("sha"))
+                    + " job_workflow_sha_equals_sha=" + str(claims.get("job_workflow_sha") == claims.get("sha"))
+                    + " lifetime_seconds=" + str(int(claims["exp"]) - int(claims["iat"])))
+          except Exception:
+              print("CLAIM_CHECK unavailable")
+          PY
+
+          # Submit the SAME canonical bytes the audience was computed from.
+          printf 'Authorization: Bearer %s\n' "$token" > "$POR_WORK/submit.hdr"
+          unset token
+          status=$(curl --proto '=https' --tlsv1.2 -sS --max-time 60 -X POST \
+            -o "$POR_WORK/response.json" -w '%{http_code}' \
+            -H @"$POR_WORK/submit.hdr" \
+            -H 'Content-Type: application/json' \
+            --data-binary @"$POR_WORK/envelope.json" \
+            "$POR_EVIDENCE_URL" 2>/dev/null) \
+            || fail "evidence request failed"
+          rm -f "$POR_WORK/submit.hdr"
+
+          # Only the app's fixed answers are ever printed.
+          body=$(head -c 200 "$POR_WORK/response.json")
+          case "$body" in
+            '{"verdict":"PASS"}' | '{"verdict":"BLOCKED"}' | '{"verdict":"REAPPROVAL_REQUIRED"}' | '{"verdict":"UNKNOWN"}' \
+            | '{"error":"UNAUTHENTICATED"}' | '{"error":"WRONG_PRODUCER"}' | '{"error":"MALFORMED"}' \
+            | '{"error":"REPLAY_CONFLICT"}' | '{"error":"UNAVAILABLE"}') label="$body" ;;
+            *) label="UNEXPECTED_RESPONSE" ;;
+          esac
+          [[ "$status" =~ ^[0-9]{3}$ ]] || status="000"
+          echo "EVIDENCE_RESPONSE: status=$status body=$label"
+          {
+            echo "### Evidence response"
+            echo
+            echo "HTTP $status \`$label\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Every non-200 fails the job. BLOCKED, UNKNOWN and REAPPROVAL_REQUIRED are not successes.
+          if [[ "$status" != "200" || "$body" != '{"verdict":"PASS"}' ]]; then
+            fail "evidence was not accepted as PASS"
+          fi
+
+      - name: Remove temporary plan files
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf "$POR_WORK"

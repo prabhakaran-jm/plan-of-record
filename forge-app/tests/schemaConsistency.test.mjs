@@ -8,8 +8,16 @@ import {
   makeKvsMock,
   rejectSchemaViolations
 } from './_kvsMock.mjs';
+import { makeWorld, FIX, evidenceKeys } from './_evidenceHarness.mjs';
+import {
+  PLAN_EVIDENCE_ATTRIBUTES,
+  MAX_ENTITY_ATTRIBUTES,
+  MAX_ATTRIBUTE_NAME_LENGTH,
+  EVIDENCE_ENTITY
+} from '../src/storage/evidenceStore.mjs';
 import {
   MANIFEST_TEXT,
+  evidenceSchema,
   declaredSchema,
   declaredAttributes,
   recordViolations,
@@ -304,6 +312,164 @@ test('a 422 is never relabelled as a condition failure by the store', async () =
     assert.equal(r.diagnostic.code, 'UNRECOGNISED');
     assert.equal(r.diagnostic.status, 422);
   }
+});
+
+// ---------------------------------------------------------------------------
+// plan-evidence (M4): the REAL handler and store against the declared schema
+// ---------------------------------------------------------------------------
+
+const EVIDENCE = evidenceSchema();
+const EV = EVIDENCE['plan-evidence'];
+
+const EXPECTED_EVIDENCE_TYPES = {
+  evidenceId: 'string', schemaVersion: 'integer', kind: 'string', issueId: 'string',
+  contractRevision: 'integer', planFingerprint: 'string', approvalFingerprint: 'string',
+  verdict: 'string', verdictCode: 'string', violations: 'any', evidenceAuthenticity: 'string',
+  approvalEvidenceLevel: 'string', approvalTrusted: 'boolean', repositoryId: 'string',
+  workflowRef: 'string', commitSha: 'string', runId: 'string', runAttempt: 'string',
+  tokenJti: 'string', envelopeDigest: 'string', resourceChanges: 'any', resourceCount: 'integer',
+  receivedAt: 'string', latestEvidenceId: 'string', workflowSha: 'string', jobWorkflowRef: 'string',
+  eventName: 'string', refName: 'string', repositoryOwnerId: 'string'
+};
+
+/** A world whose mock rejects any value that breaks the declared plan-evidence schema. */
+function evidenceWorld(opts) {
+  const w = makeWorld(opts);
+  w.kvs.addFault(rejectSchemaViolations((entity, value) =>
+    (entity === 'plan-evidence' ? recordViolations(entity, value, EVIDENCE) : [])));
+  return w;
+}
+
+const evidenceRecords = (w) => w.kvs._records.filter((r) => r.entityName === 'plan-evidence');
+
+test('plan-evidence: the exact attribute -> type table is pinned (permanent once deployed)', () => {
+  assert.deepEqual(EV, EXPECTED_EVIDENCE_TYPES);
+  assert.equal(Object.keys(EV).length, 29);
+});
+
+test('plan-evidence: the declared names are exactly the names evidenceStore.mjs allows', () => {
+  assert.deepEqual(Object.keys(EV).sort(), [...PLAN_EVIDENCE_ATTRIBUTES].sort());
+});
+
+test('plan-evidence: limits (at most 50 attributes, names at most 30, valid names) and no index', () => {
+  assert.ok(Object.keys(EV).length <= MAX_ENTITY_ATTRIBUTES);
+  for (const name of Object.keys(EV)) {
+    assert.ok(name.length <= MAX_ATTRIBUTE_NAME_LENGTH, name);
+    assert.match(name, /^[_A-Za-z][_0-9A-Za-z]*$/);
+  }
+  assert.equal(/\n\s+indexes:/.test(MANIFEST_TEXT), false);
+  assert.match(EVIDENCE_ENTITY, /^(?![.\-_])[a-z0-9:\-._]*$/);
+});
+
+test('plan-evidence: only the two array attributes are `any`, and neither is ever filtered', () => {
+  const anys = Object.entries(EV).filter(([, t]) => t === 'any').map(([n]) => n).sort();
+  assert.deepEqual(anys, ['resourceChanges', 'violations']);
+});
+
+test('plan-evidence: the only attribute in a transaction condition is evidenceId, declared as string', async () => {
+  const w = evidenceWorld();
+  const seen = [];
+  const realTransact = w.kvs.transact.bind(w.kvs);
+  w.kvs.transact = () => {
+    const tx = realTransact();
+    const set = tx.set.bind(tx);
+    tx.set = (key, value, entity) => {
+      if (entity?.conditions) {
+        for (const item of entity.conditions.filters()) {
+          seen.push({ entity: entity.entityName, property: item.property, condition: item.condition });
+        }
+      }
+      return set(key, value, entity);
+    };
+    return tx;
+  };
+  assert.equal((await w.submit()).out.outputKey, 'pass');
+  const own = seen.filter((f) => f.entity === 'plan-evidence');
+  assert.deepEqual(own, [{ entity: 'plan-evidence', property: 'evidenceId', condition: 'NOT_EXISTS' }]);
+  assert.equal(EV.evidenceId, 'string');
+});
+
+test('plan-evidence: a PASS writes a run row and a pointer that both satisfy the declared schema', async () => {
+  const w = evidenceWorld();
+  assert.equal((await w.submit()).out.outputKey, 'pass');
+  const rows = evidenceRecords(w);
+  assert.equal(rows.length, 2, 'one RUN row and one LATEST pointer');
+  for (const rec of rows) assert.deepEqual(recordViolations('plan-evidence', rec.value, EVIDENCE), []);
+  assert.deepEqual(rows.map((r) => r.value.kind).sort(), ['LATEST', 'RUN']);
+});
+
+test('plan-evidence: BLOCKED, REAPPROVAL_REQUIRED and UNKNOWN rows also satisfy the declared schema', async () => {
+  const cases = [
+    ['blocked', { envelopeOverrides: { resource_changes: [{ address: 'google_sql_database_instance.primary', change: { actions: ['update'] } }] } }],
+    ['reapproval-required', { envelopeOverrides: { planFingerprint: FIX.otherFingerprint } }],
+    ['unknown', { envelopeOverrides: { resource_changes: [{ address: 'terraform_data.approved_change', change: { actions: ['forget'] } }] } }]
+  ];
+  for (const [expected, opts] of cases) {
+    const w = evidenceWorld();
+    assert.equal((await w.submit(opts)).out.outputKey, expected);
+    const rows = evidenceRecords(w);
+    assert.equal(rows.length, 2, expected);
+    for (const rec of rows) assert.deepEqual(recordViolations('plan-evidence', rec.value, EVIDENCE), [], expected);
+  }
+});
+
+test('plan-evidence: declared JavaScript types match what the handler writes, and every attribute has a producer', async () => {
+  const w = evidenceWorld();
+  await w.submit();
+  const expected = { string: 'string', integer: 'number', boolean: 'boolean', any: 'array' };
+  const written = new Set();
+  for (const rec of evidenceRecords(w)) {
+    for (const [field, value] of Object.entries(rec.value)) {
+      written.add(field);
+      assert.equal(typeOf(value), expected[EV[field]], `plan-evidence.${field} declared ${EV[field]}, wrote ${typeOf(value)}`);
+    }
+  }
+  assert.deepEqual(Object.keys(EV).filter((f) => !written.has(f)), [], 'declared but never written');
+});
+
+test('plan-evidence: no null, undefined or blank string is ever written', async () => {
+  const w = evidenceWorld();
+  await w.submit();
+  for (const rec of evidenceRecords(w)) {
+    for (const [field, value] of Object.entries(rec.value)) {
+      assert.notEqual(value, null, field);
+      assert.notEqual(value, undefined, field);
+      if (typeof value === 'string') assert.ok(value.trim().length > 0, `${field} is blank`);
+    }
+  }
+});
+
+test('plan-evidence: record shape by key (run row vs pointer) and primary-key use', async () => {
+  const w = evidenceWorld();
+  const { claims } = await w.submit();
+  const cells = w.kvs._cells.get('plan-evidence');
+  const runKey = evidenceKeys.runKey(FIX.issueId, FIX.revision, claims.run_id, claims.run_attempt);
+  const latestKey = evidenceKeys.latestKey(FIX.issueId, FIX.revision);
+  assert.deepEqual([...cells.keys()].sort(), [latestKey, runKey].sort());
+  const run = cells.get(runKey);
+  const pointer = cells.get(latestKey);
+  assert.equal(run.kind, 'RUN');
+  assert.equal(run.evidenceId, evidenceKeys.evidenceId(FIX.issueId, FIX.revision, claims.run_id, claims.run_attempt));
+  assert.equal(Object.hasOwn(run, 'latestEvidenceId'), false);
+  assert.equal(pointer.kind, 'LATEST');
+  assert.equal(pointer.latestEvidenceId, run.evidenceId);
+  assert.equal(Object.hasOwn(pointer, 'evidenceId'), false, 'the pointer is unconditional and carries no guard attribute');
+});
+
+test('plan-evidence: a run row with an undeclared attribute would be rejected (422 regression)', async () => {
+  const narrowed = { 'plan-evidence': Object.fromEntries(Object.entries(EV).filter(([n]) => n !== 'jobWorkflowRef')) };
+  const w = makeWorld();
+  w.kvs.addFault(rejectSchemaViolations((entity, value) =>
+    (entity === 'plan-evidence' ? recordViolations(entity, value, narrowed) : [])));
+  const { out } = await w.submit();
+  assert.equal(out.outputKey, 'unavailable', 'a 422 is a storage error, never a verdict and never a replay conflict');
+  assert.equal(evidenceRecords(w).length, 0, 'nothing committed');
+});
+
+test('plan-evidence: the M3.3 entities and their exact tables are unchanged by the M4 addition', () => {
+  assert.deepEqual(Object.keys(SCHEMA), ['change-contract', 'approval']);
+  assert.equal(Object.keys(SCHEMA['change-contract']).length, 9);
+  assert.equal(Object.keys(SCHEMA.approval).length, 13);
 });
 
 test('declaredAttributes reads the manifest, not a cached copy', () => {

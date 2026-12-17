@@ -45,6 +45,11 @@ export function declaredAttributes(name) {
 
 export const ENTITY_NAMES = Object.freeze(['change-contract', 'approval']);
 
+/** { 'plan-evidence': { attribute: type } } (M4). Kept apart from the M3.3 schema. */
+export function evidenceSchema() {
+  return { 'plan-evidence': declaredAttributes('plan-evidence') };
+}
+
 /** { entityName: { attribute: type } } for every declared entity. */
 export function declaredSchema() {
   return Object.fromEntries(ENTITY_NAMES.map((n) => [n, declaredAttributes(n)]));

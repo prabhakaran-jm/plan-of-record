@@ -7,6 +7,8 @@ import {
 } from './draft.mjs';
 import { approveContract as approveHandler } from './approve.mjs';
 import { makeContractStore } from '../storage/contractStore.mjs';
+import { makeEvidenceStore } from '../storage/evidenceStore.mjs';
+import { loadPlanEvidence as loadEvidenceHandler } from './evidenceLoad.mjs';
 import {
   assertCanViewIssue,
   assertCanEditIssue
@@ -104,6 +106,14 @@ resolver.define('saveDraftContract', ({ context, payload }) =>
 // Approver identity is trusted; self-approval is prohibited; nothing is trusted.
 resolver.define('approveContract', ({ context, payload }) =>
   approveHandler({ context, payload, access, contractStore, now: nowIso })
+);
+
+// Read the latest authenticated CI evidence for the current issue (M4). Read only:
+// the acting user must be able to view the issue, and nothing is written. The
+// approval stays PROVISIONAL; evidence authenticity is reported separately.
+const evidenceStore = makeEvidenceStore({ kvs, Filter, FilterConditions });
+resolver.define('loadPlanEvidence', ({ context }) =>
+  loadEvidenceHandler({ context, access, evidenceStore, contractStore })
 );
 
 export const handler = resolver.getDefinitions();

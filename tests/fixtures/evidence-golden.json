@@ -1,0 +1,78 @@
+{
+  "_comment": "Synthetic. Canonical text was written by hand; the digest comes from sha256sum, not from either implementation.",
+  "envelope": {
+    "schemaVersion": 1,
+    "issueId": "10001",
+    "contractRevision": 3,
+    "planFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "terraformVersion": "1.9.8",
+    "formatVersion": "1.2",
+    "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "resource_changes": [
+      {
+        "address": "terraform_data.approved_change",
+        "change": {
+          "actions": [
+            "update"
+          ]
+        }
+      },
+      {
+        "address": "module.a.aws_s3_bucket.b[\"key\"]",
+        "change": {
+          "actions": [
+            "delete",
+            "create"
+          ]
+        }
+      },
+      {
+        "address": "Z.first",
+        "change": {
+          "actions": [
+            "no-op"
+          ]
+        }
+      }
+    ]
+  },
+  "shuffled": {
+    "terraformVersion": "1.9.8",
+    "resource_changes": [
+      {
+        "change": {
+          "actions": [
+            "no-op"
+          ]
+        },
+        "address": "Z.first"
+      },
+      {
+        "change": {
+          "actions": [
+            "delete",
+            "create"
+          ]
+        },
+        "address": "module.a.aws_s3_bucket.b[\"key\"]"
+      },
+      {
+        "change": {
+          "actions": [
+            "update"
+          ]
+        },
+        "address": "terraform_data.approved_change"
+      }
+    ],
+    "schemaVersion": 1,
+    "planFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "issueId": "10001",
+    "formatVersion": "1.2",
+    "contractRevision": 3,
+    "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "canonical": "{\"commitSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"contractRevision\":3,\"formatVersion\":\"1.2\",\"issueId\":\"10001\",\"planFingerprint\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"resource_changes\":[{\"address\":\"Z.first\",\"change\":{\"actions\":[\"no-op\"]}},{\"address\":\"module.a.aws_s3_bucket.b[\\\"key\\\"]\",\"change\":{\"actions\":[\"delete\",\"create\"]}},{\"address\":\"terraform_data.approved_change\",\"change\":{\"actions\":[\"update\"]}}],\"schemaVersion\":1,\"terraformVersion\":\"1.9.8\"}",
+  "digest": "sha256:a3308007dc0bba942b32223e1357cdc24d610a9cadfa962e1ded96520cd9c74e",
+  "audience": "por:v1:sha256:a3308007dc0bba942b32223e1357cdc24d610a9cadfa962e1ded96520cd9c74e"
+}

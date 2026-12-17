@@ -10,6 +10,8 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { approveDisabled, isApproved } from './approvalUi.js';
+import { evidenceLines } from './evidenceUi.js';
+import { EVIDENCE_LABELS } from '../policy/evidenceView.mjs';
 
 // Seed values for the POR-1 initial draft contract. The user saves these as the
 // starting draft; status is always set by the server, never sent from here.
@@ -119,6 +121,23 @@ const App = () => {
       setDraftError(err.message || 'Could not save draft');
     } finally {
       setDraftBusy(false);
+    }
+  };
+
+  // CI plan evidence (read only). The verdict is decided and stored on the server;
+  // this panel only displays it. Approval origin and evidence authenticity are
+  // shown as separate fields.
+  const [evidence, setEvidence] = useState(null);
+  const [evidenceBusy, setEvidenceBusy] = useState(false);
+
+  const loadEvidence = async () => {
+    setEvidenceBusy(true);
+    try {
+      setEvidence(await invoke('loadPlanEvidence'));
+    } catch {
+      setEvidence({ ok: false, code: 'STORAGE_ERROR' });
+    } finally {
+      setEvidenceBusy(false);
     }
   };
 
@@ -264,6 +283,17 @@ const App = () => {
           )}
         </>
       )}
+
+      <Heading as="h4">{EVIDENCE_LABELS.heading}</Heading>
+      <Button onClick={loadEvidence} isDisabled={evidenceBusy}>
+        Load CI evidence
+      </Button>
+      {evidenceBusy && <Text>Loading evidence...</Text>}
+      {evidence && evidenceLines(evidence).map((line, i) => (
+        <Text key={i}>
+          {line.label ? `${line.label}: ` : ''}{line.text}
+        </Text>
+      ))}
 
       {result && (
         <>
