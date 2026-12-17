@@ -12,6 +12,7 @@ import { invoke } from '@forge/bridge';
 import { approveDisabled, isApproved } from './approvalUi.js';
 import { evidenceLines } from './evidenceUi.js';
 import { EVIDENCE_LABELS } from '../policy/evidenceView.mjs';
+import { PANEL_COPY } from './panelCopy.js';
 
 // Seed values for the POR-1 initial draft contract. The user saves these as the
 // starting draft; status is always set by the server, never sent from here.
@@ -167,12 +168,11 @@ const App = () => {
         Jira issue: {context?.extension?.issue?.key || 'Loading'}
       </Text>
 
-      <Text>
-        DEMO MODE — Synthetic Terraform plans.
-        No Jira approval or real CI evidence is verified.
-      </Text>
+      <Heading as="h4">{PANEL_COPY.demoHeading}</Heading>
 
-      <Heading as="h4">Select a test scenario</Heading>
+      <SectionMessage appearance="information">
+        <Text>{PANEL_COPY.demoNotice}</Text>
+      </SectionMessage>
 
       {scenarios.map(([id, label]) => (
         <Button
@@ -187,6 +187,38 @@ const App = () => {
       {loading && <Text>Verifying plan...</Text>}
 
       {error && <Text>Error: {error}</Text>}
+
+      {/* The demo result stays inside the demo section so a synthetic PASS is never
+          shown next to, or mistaken for, authenticated CI evidence. */}
+      {result && (
+        <>
+          <Heading as="h5">
+            {PANEL_COPY.demoVerdictLabel}: {result.verdict}
+          </Heading>
+
+          <Text>Scenario: {result.label}</Text>
+
+          <Heading as="h5">Approved scope</Heading>
+          {result.approvedAddresses.map(address => (
+            <Text key={address}>{address}</Text>
+          ))}
+
+          <Heading as="h5">Terraform operations</Heading>
+          {result.actualChanges.map(change => (
+            <Text key={change.address}>
+              {change.address}: {change.actions.join(' → ')}
+            </Text>
+          ))}
+
+          <Heading as="h5">Findings</Heading>
+          {result.violations.length === 0
+            ? <Text>No violations in this demo fixture.</Text>
+            : result.violations.map((item, i) => (
+                <Text key={i}>{item}</Text>
+              ))
+          }
+        </>
+      )}
 
       <Heading as="h4">Draft contract</Heading>
 
@@ -285,6 +317,9 @@ const App = () => {
       )}
 
       <Heading as="h4">{EVIDENCE_LABELS.heading}</Heading>
+      <SectionMessage appearance="information">
+        <Text>{PANEL_COPY.ciEvidenceNotice}</Text>
+      </SectionMessage>
       <Button onClick={loadEvidence} isDisabled={evidenceBusy}>
         Load CI evidence
       </Button>
@@ -294,36 +329,6 @@ const App = () => {
           {line.label ? `${line.label}: ` : ''}{line.text}
         </Text>
       ))}
-
-      {result && (
-        <>
-          <Heading as="h4">
-            Verdict: {result.verdict}
-          </Heading>
-
-          <Text>Scenario: {result.label}</Text>
-
-          <Heading as="h5">Approved scope</Heading>
-          {result.approvedAddresses.map(address => (
-            <Text key={address}>{address}</Text>
-          ))}
-
-          <Heading as="h5">Terraform operations</Heading>
-          {result.actualChanges.map(change => (
-            <Text key={change.address}>
-              {change.address}: {change.actions.join(' → ')}
-            </Text>
-          ))}
-
-          <Heading as="h5">Findings</Heading>
-          {result.violations.length === 0
-            ? <Text>No violations in this demo fixture.</Text>
-            : result.violations.map((item, i) => (
-                <Text key={i}>{item}</Text>
-              ))
-          }
-        </>
-      )}
     </>
   );
 };

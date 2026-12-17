@@ -1,84 +1,146 @@
 # Reviewing Plan of Record
 
-This walkthrough matches the two-user acceptance test run on the Jira development
-site at milestone M3.3. It takes about ten minutes.
+Plan of Record ties a Jira change approval to the Terraform plan that CI is about to
+run. It is for teams that approve infrastructure changes in Jira and run Terraform in
+GitHub Actions. See the [README](README.md) for the design and the security model.
 
-## Before you start
+## Access
 
-- The Plan of Record app installed on a Jira Cloud site.
-- **Two Jira users** (A and B) who both have the **Edit issues** permission on a
-  test issue. You need two people because the app never lets someone approve
-  their own draft.
-- A test issue with no Plan of Record data yet. Don't use an issue that holds a
-  real contract.
-- A 64-character lowercase hex SHA-256 value. To compute one from a real plan,
-  see "Computing a plan fingerprint" in the [README](README.md). For a quick try,
-  any well-formed value works, for example:
-  ```
-  printf 'review-plan' | sha256sum | cut -d' ' -f1
-  ```
+- The Jira site `one-atlas-hpzd.atlassian.net` and issue **POR-3** are on a private
+  development site. They need an account invited by the owner. Anonymous requests
+  return 404.
+- The GitHub repository `prabhakaran-jm/plan-of-record` is **private**. The workflow
+  run below is visible only to people the owner grants access.
+- If you have no access, use [Option B](#option-b-local-review-no-access-needed). It
+  runs the full verification code locally, with no Jira site, GitHub token or network.
 
-## 1. Save a draft (user A)
+## Option A: live demonstration on POR-3 (authorised access)
 
-1. Open the test issue as user A and find the **plan-of-record** panel.
-2. Click **Save Draft**, then **Load Draft**.
-3. Expect stored status `DRAFT`, effective approval status `DRAFT`,
-   **Revision 1**, destructive operations **not allowed**, and resource scope
-   `terraform_data.approved_change`.
+This shows a real authenticated CI result that is already stored. It changes nothing.
 
-## 2. Try to self-approve (user A)
+1. Sign in to `https://one-atlas-hpzd.atlassian.net` with the account the owner gave
+   you, and open issue **POR-3**.
+2. Find the **plan-of-record** panel on the issue (on the right side or under the
+   issue's apps area). Wait for it to load.
+3. Under **CI plan evidence**, read the notice: the evidence is authenticated using the
+   pinned GitHub Actions workflow, and Forge does not independently inspect the binary
+   Terraform plan.
+4. Click **Load CI evidence**. Expect:
 
-1. Paste the fingerprint and click **Approve (provisional)**.
-2. Expect an approval error: *Not permitted to approve this change*. User A wrote
-   the draft, so user A cannot approve it.
+| Field | Expected |
+|---|---|
+| Verdict | `PASS` |
+| Evidence authenticity | `AUTHENTICATED_OIDC` |
+| Approval origin | `PROVISIONAL (a human claim about a plan fingerprint)` |
+| Assurance | Authenticated CI evidence against a provisional approval |
+| Contract revision | `1` |
+| Run id / Run attempt | `50101532092` / `2` |
+| Commit | `34e4bfb32164a7cccb158ec3e42a9e5cb32266f7` |
+| Findings | No findings reported |
 
-## 3. Approve (user B)
+   The panel also shows the residual-trust sentence and that a PASS does not mean the
+   plan is safe.
 
-1. Open the same issue as user B and click **Load Draft**. It shows the same
-   revision 1.
-2. Paste the fingerprint and click **Approve (provisional)**.
-3. Expect `APPROVED`, `PROVISIONAL`, **Bound revision 1**, the fingerprint you
-   entered, and **Trusted: false**.
-4. The **Approve** button is now disabled, with a note that the contract is
-   already approved.
+5. Optional, with repository access: the run is
+   `https://github.com/prabhakaran-jm/plan-of-record/actions/runs/50101532092`
+   (attempt 2). Its log shows the fingerprint, the 10-minute approval window,
+   `PLAN_UNCHANGED=true`, a `CLAIM_CHECK` line and
+   `EVIDENCE_RESPONSE: status=200 body={"verdict":"PASS"}`.
 
-## 4. Check the approval is final
+Do not click **Save Draft** or **Approve** on POR-3. Its contract is approved and
+cannot be changed; saving is refused.
 
-1. Click **Load Draft** again. Effective approval status is `APPROVED`, and
-   **Approve** stays disabled.
-2. As user A, click **Save Draft**. Expect *Cannot modify this record*: an
-   approved contract cannot be edited.
-3. The backend also refuses a repeat approval directly (*Contract is not an
-   editable draft*). This was verified before the button was disabled, and the
-   backend rule is unchanged.
+### How POR-3 got its PASS
 
-## 5. Refresh
+1. User A created POR-3 and clicked **Save Draft**: scope
+   `terraform_data.approved_change`, destroy not allowed, revision 1.
+2. The owner set the GitHub variables for issue id 66434 and revision 1 and enabled
+   submission.
+3. The workflow planned the example once and printed the fingerprint, then waited ten
+   minutes.
+4. User B, a different account, pasted that fingerprint and clicked **Approve
+   (provisional)** within the window. The app refuses approval by user A.
+5. The workflow re-hashed the same saved plan, built the evidence body, requested a
+   GitHub OIDC token for that body, and sent it. Forge checked the token, compared the
+   plan with the approval, stored PASS and answered HTTP 200.
+6. Submission was then disabled again (`POR_SUBMIT_EVIDENCE` deleted).
 
-Reload the browser page and click **Load Draft**. Revision 1, `APPROVED`, the
-resource scope and destructive operations **not allowed** are all still there.
+## Demo scenarios (any issue with the app)
 
-## 6. Deterministic verifier demo (optional)
+The **Demo scenarios** buttons run the verifier on built-in synthetic plans against a
+built-in contract. They do not read your contract or any CI evidence, and the result is
+labelled **Demo verdict**.
 
-The three scenario buttons run the verifier on built-in synthetic plans against a
-built-in demo contract:
-
-| Button | Expected verdict |
+| Button | Demo verdict |
 |---|---|
 | Approved update | `PASS` |
 | Unexpected replacement | `BLOCKED` (out of scope and destructive) |
 | Changed plan | `REAPPROVAL_REQUIRED` |
 
-These demo scenarios do not read the contract you just approved. Connecting the
-verifier to stored approvals and trusted evidence is planned for M4.
+A demo verdict is illustrative. It is shown in the demo section only and is never a CI
+verdict.
 
-## What M3.3 does not do yet
+## Other CI verdicts
 
-- **The fingerprint is not verified evidence.** The approver supplies it, and the
-  app checks only that it is a well-formed SHA-256 digest. Approvals are labelled
-  `PROVISIONAL` and `trusted: false` everywhere for that reason. Ingesting plan
-  evidence from a trusted CI system is planned for M4.
-- **The verifier does not yet use stored approvals.** In M3.3 the panel's verifier
-  runs only the synthetic demo above.
-- **The draft scope is fixed in the panel.** Save Draft stores a single preset
-  resource address. The backend accepts and validates any list of up to 100
-  addresses, but the panel has no editor for it yet.
+These are produced by the same evidence path and covered by tests (Option B). Only
+PASS was run live.
+
+| Situation | CI verdict | Workflow result |
+|---|---|---|
+| A resource outside the approved scope, or a destroy (including a replacement) while not allowed | `BLOCKED` | fails |
+| In scope, but the approved fingerprint is from a different plan | `REAPPROVAL_REQUIRED` | fails |
+| No approval for that revision, or an action such as `forget` | `UNKNOWN` | fails |
+| Token not signed by a pinned GitHub key | `unauthenticated` (HTTP 401) | fails |
+| Pull request, other branch, unprotected branch or other repository | `wrong-producer` (HTTP 403) | fails |
+
+## Option B: local review (no access needed)
+
+Requirements: Node.js 24 and Python 3. Terraform is not needed.
+
+```
+cd forge-app
+npm install
+node --test "tests/*.test.mjs"     # 460 tests
+npm run lint
+cd ..
+python3 -m pytest tests/ -q          # 61 tests
+```
+
+What to look at:
+
+| Test file | Shows |
+|---|---|
+| `forge-app/tests/evidenceTrigger.test.mjs` | Every handler answer: PASS, BLOCKED, REAPPROVAL_REQUIRED, UNKNOWN, unauthenticated, wrong-producer, malformed, replay, storage failure |
+| `forge-app/tests/evidenceProperties.test.mjs` | Randomised properties: no storage before authentication, replay safety, PASS only after a stored record, the approval never elevated |
+| `forge-app/tests/jwtObservedShape.test.mjs` | A synthetic token with the exact header and claims GitHub was observed to send |
+| `forge-app/tests/approve.test.mjs` | Two-person approval and self-approval refusal |
+| `forge-app/tests/panelCopy.test.mjs`, `evidenceUi.test.mjs` | Panel wording; demo verdicts are kept apart from CI verdicts |
+| `tests/test_build_evidence_envelope.py` | The Python builder and the JS validator agree on one shared golden vector |
+| `tests/test_workflow_contexts.py` | Workflow expressions use only contexts GitHub allows |
+
+All tests use locally generated RSA keys and an in-memory store. No real token or URL
+is included anywhere in the repository.
+
+## Architecture and security boundaries
+
+- **Forge app:** issue panel, resolvers, a static web trigger and three Custom
+  Entities. Scopes `storage:app` and `read:jira-work`. No outbound network access.
+- **GitHub Actions:** one workflow on `push` to `main`, `contents: read` and
+  `id-token: write`, actions pinned by commit, a GitHub-hosted runner. No artifacts or
+  cache.
+- **Trust boundary:** Forge accepts evidence only from the pinned repository, workflow
+  path, branch, event and runner, signed by a pinned GitHub key. It trusts that
+  workflow's report of the plan. It does not inspect the binary plan, and the approval
+  stays `PROVISIONAL`.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Panel shows "No CI evidence has been received for this issue revision yet." | Wrong issue, or the contract revision has no evidence |
+| "Evidence could not be loaded." | A storage error or an inconsistent record. The panel never shows a verdict in that case |
+| "You do not have permission to view this issue." | Your account cannot view the issue |
+| The panel is missing | The app is not installed on that site, or the page needs a reload |
+| An old "DEMO MODE" banner appears | The browser has a cached panel from before version 3.8.0. Reload |
+| `npm install` fails | Use Node.js 24 |
+| `forge lint` is unavailable | It needs the Forge CLI; the unit tests do not |
